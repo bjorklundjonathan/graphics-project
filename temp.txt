@@ -1,0 +1,433 @@
+#version 330 core
+
+out vec4 FragColor;
+in vec2 TexCoord;
+
+
+// Uniforms
+uniform vec3 cameraPos;
+uniform vec3 cameraLookAt;
+uniform vec3 cameraUp;
+uniform float cameraFov;
+uniform vec2 resolution;
+uniform int frameCount;
+uniform vec3 lightPos;
+uniform int maxDepth;
+
+// Random number generation
+uint rngState;
+
+float pi = 3.14159265;
+
+uint pcg_hash(uint seed) {
+    uint state = seed * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+float randomFloat() {
+    rngState = pcg_hash(rngState);
+    return float(rngState) / 4294967296.0;
+}
+
+vec3 randomOnHemisphere(vec3 normal) {
+    float r1 = randomFloat();
+    float r2 = randomFloat();
+    float r = sqrt(r1);
+    float theta = 2.0 * pi * r2;
+
+    float x = r * cos(theta);
+    float y = r * sin(theta);
+    float z = sqrt(max(0.0, 1.0 - r1));
+
+    // Create tangent space
+    vec3 tangent = abs(normal.x) > 0.1 ? vec3(0, 1, 0) : vec3(1, 0, 0);
+    tangent = normalize(cross(tangent, normal));
+    vec3 bitangent = cross(normal, tangent);
+
+    return normalize(tangent * x + bitangent * y + normal * z);
+}
+
+// Material structure
+struct Material {
+    vec3 color;
+    float reflectivity;
+    float transparency;
+    float ior;
+    float specularProbability;
+    float smoothness;
+};
+
+// Ray structure
+struct Ray {
+    vec3 org;
+    vec3 dir;
+    float minT;
+    float maxT;
+};
+
+// Intersection structure
+struct Intersection {
+    bool hit;
+    float t;
+    vec3 position;
+    vec3 normal;
+    Material material;
+    bool frontfacing;
+    Ray ray;
+};
+
+Intersection intersectSphere(Ray ray, vec3 center, float radius, Material mat) {
+    Intersection isect;
+    isect.hit = false;
+    vec3 o = ray.org - center;
+    vec3 d = ray.dir;
+
+    float a = dot(d, d);
+    float b = 2.0 * dot(o, d);
+    float c = dot(o, o) - radius * radius;
+
+    //solve quadratic equation
+    float discr = b * b - 4.0 * a * c;
+    if (discr < 0.0) return isect;
+    float t0 = (-b - sqrt(discr)) / (2.0 * a);
+    float t1 = (-b + sqrt(discr)) / (2.0 * a);
+    //float t = (-b - sqrt(discriminant)) / (2.0 * a);
+
+    if (t0 > ray.maxT || t1 < ray.minT ) {
+        return isect; //sphere before/after ray
+        //t = (-b + sqrt(discr)) / (2.0 * a);
+        //if (t < ray.minT || t > ray.maxT) return isect;
+    }
+    if (t0 < ray.minT && t1 > ray.maxT) {
+        return isect; // ray inside sphere
+    }
+    float t = t0;
+    if (t < ray.minT) {
+        t = t1;
+    }
+    isect.hit = true;
+    isect.t = t;
+    isect.position = o + d * t + center;
+    //isect.normal = normalize(isect.position - center);
+    isect.normal = normalize((o + d * t) * (1.0 / radius));
+    isect.frontfacing = dot(-d, isect.normal) > 0.0;
+    if (!isect.frontfacing) {
+        isect.normal = -isect.normal;
+    }
+    isect.material = mat;
+    isect.ray = ray;
+
+    return isect;
+}
+
+Intersection intersectTriangle(Ray ray, vec3 v0, vec3 v1, vec3 v2, Material mat) {
+    Intersection isect;
+    isect.hit = false;
+
+    const float EPSILON = 1e-8;
+
+    vec3 edge1 = v1 - v0;
+    vec3 edge2 = v2 - v0;
+
+    vec3 h = cross(ray.dir, edge2);
+    float a = dot(edge1, h);
+
+    // Ray is parallel to triangle
+    if (abs(a) < EPSILON) return isect;
+
+    float f = 1.0 / a;
+    vec3 s = ray.org - v0;
+    float u = f * dot(s, h);
+
+    // Intersection outside of triangle
+    if (u < 0.0 || u > 1.0) return isect;
+
+    vec3 q = cross(s, edge1);
+    float v = f * dot(ray.dir, q);
+
+    // Intersection outside of triangle
+    if (v < 0.0 || u + v > 1.0) return isect;
+
+    float t = f * dot(edge2, q);
+
+    // Check if t is within ray bounds
+    if (t < ray.minT || t > ray.maxT) return isect;
+
+    vec3 normal = normalize(cross(edge1, edge2));
+
+    isect.hit = true;
+    isect.t = t;
+    isect.position = ray.org + ray.dir * t;
+    isect.normal = normal;
+
+    bool frontfacing = dot(-ray.dir, isect.normal) > 0.0;
+    if (!frontfacing) {
+        isect.normal = -isect.normal;
+    }
+    isect.material = mat;
+    isect.ray = ray;
+    isect.frontfacing = frontfacing;
+
+    return isect;
+}
+
+
+Intersection intersectScene(Ray ray) {
+    Intersection closest;
+    closest.hit = false;
+    closest.t = 1e10;
+
+    // Define materials
+    Material whiteDiffuse = Material(
+        vec3(0.9, 0.9, 0.9),
+        0.4,
+        0.0,
+        1.0,
+        0.5,
+        0.5
+    );
+
+    Material glass = Material(
+        vec3(1.0, 1.0, 1.0),
+        0.04,
+        0.96,
+        1.5,
+        1.0,
+        1.0
+    );
+
+    Material hollow = Material(
+        vec3(1.0, 1.0, 1.0),
+        0.04,
+        0.96,
+        1.0,
+        1.0,
+        1.0
+    );
+
+    Material greenDiffuse = Material(
+        vec3(0.1, 1.0, 0.1),
+        0.4,
+        0.0,
+        1.0,
+        0.05,
+        1.0
+    );
+
+    Material redDiffuse = Material(
+        vec3(1.0, 0.1, 0.1),
+        0.4,
+        0.0,
+        1.0,
+        0.4,
+        1.0
+    );
+
+    Material blueDiffuse = Material(
+        vec3(0.1, 0.1, 1.0),
+        0.4,
+        0.0,
+        1.0,
+        1.0,
+        1.0
+    );
+
+    Material mirror = Material(
+        vec3(1.0, 1.0, 1.0),
+        0.99,
+        0.0,
+        1.0,
+        1.0,
+        1.0
+    );
+
+    Intersection isect;
+    // Scene: spheres
+    isect = intersectSphere(ray, vec3(0, 0, -5), 1.0, whiteDiffuse);
+    if (isect.hit && isect.t < closest.t) closest = isect;
+
+    isect = intersectSphere(ray, vec3(2, 0, -5), 1.0, glass);
+    if (isect.hit && isect.t < closest.t) closest = isect;
+
+    isect = intersectSphere(ray, vec3(-2, 0, -5), 1.0, hollow);
+    if (isect.hit && isect.t < closest.t) closest = isect;
+
+    isect = intersectSphere(ray, vec3(0, 2, -5), 1.0, mirror);
+    if (isect.hit && isect.t < closest.t) closest = isect;
+
+    // Triangle example
+
+    isect = intersectTriangle(
+        ray,
+        vec3(-1, 0, -3),
+        vec3(1, 0, -3),
+        vec3(0, 2, -3),
+        redDiffuse
+    );
+    if (isect.hit && isect.t < closest.t) closest = isect;
+
+    // Floor
+    isect = intersectTriangle(
+        ray,
+        vec3(0, -1, 0),
+        vec3(1, -1, 0),
+        vec3(0, 0, 0),
+        whiteDiffuse
+    );
+    if (isect.hit && isect.t < closest.t) closest = isect;
+
+    // Floor
+    isect = intersectTriangle(
+        ray,
+        vec3(1, 0, 0),
+        vec3(1, -1, 0),
+        vec3(0, 0, 0),
+        whiteDiffuse
+    );
+    if (isect.hit && isect.t < closest.t) closest = isect;
+
+    return closest;
+}
+
+vec3 traceRay(Ray ray, int maxDepth) {
+    vec3 color = vec3(0.0);
+    vec3 throughput = vec3(1.0);
+    float epsilon = 1e-3;
+
+    for (int depth = 0; depth < maxDepth; depth++) {
+        Intersection isect = intersectScene(ray);
+
+        if (!isect.hit) {
+            // Background color
+            float t = 0.5 * (ray.dir.y + 1.0);
+            vec3 bgColor = mix(vec3(1.0, 1.0, 1.0), vec3(0.5, 0.7, 1.0), t);
+            color += throughput * bgColor;
+            break;
+        }
+
+        vec3 lightDir = normalize(lightPos - isect.position);
+        float diffuseLight = max(dot(isect.normal, lightDir), 0.0);
+
+        // Shadow test
+        Ray shadowRay;
+        shadowRay.org = isect.position;
+        shadowRay.dir = lightDir;
+        shadowRay.minT = epsilon;
+        shadowRay.maxT = 1e10;
+
+        Intersection shadowIsect = intersectScene(shadowRay);
+        if (shadowIsect.hit) {
+            diffuseLight = 0.0;
+        }
+
+        vec3 directColor = isect.material.color * diffuseLight;
+
+        // Reflection
+        if (isect.material.reflectivity > 0.0) {
+            bool isSpecular = randomFloat() < isect.material.specularProbability;
+            vec3 reflectDir = reflect(ray.dir, isect.normal);
+            vec3 diffuseDir = randomOnHemisphere(isect.normal);
+            vec3 finalDir = mix(diffuseDir, reflectDir, isect.material.smoothness * (isSpecular ? 1.
+0 : 0.0));
+
+            ray.org = isect.position;
+            ray.dir = normalize(finalDir);
+            ray.minT = epsilon;
+            ray.maxT = 1e10;
+
+            vec3 tint = isSpecular ? vec3(1.0) : isect.material.color;
+            throughput *= tint * isect.material.reflectivity;
+
+            float diffuseFactor = 1.0 - isect.material.reflectivity - isect.material.transparency;
+            color += throughput * directColor * diffuseFactor;
+        }
+
+        // Refraction
+        else if (isect.material.transparency > 0.0) {
+            float eta = 1.0 / isect.material.ior;
+            if (dot(ray.dir, isect.normal) > 0.0) {
+                eta = isect.material.ior;
+                isect.normal = -isect.normal;
+            }
+
+            vec3 refractDir = refract(ray.dir, isect.normal, eta);
+            if (dot(refractDir, refractDir) < 0.001) {
+                // Total internal reflection, reflect instead
+                refractDir = reflect(ray.dir, isect.normal);
+            }
+
+            ray.org = isect.position - isect.normal * epsilon;
+            ray.dir = normalize(refractDir);
+            ray.minT = epsilon;
+            ray.maxT = 1e10;
+
+            throughput *= isect.material.transparency;
+
+        }
+        // Diffuse bounce
+        else {
+            ray.org = isect.position;
+            ray.dir = randomOnHemisphere(isect.normal);
+            ray.minT = epsilon;
+
+            throughput *= isect.material.color;
+            color += throughput * directColor * 0.5;
+        }
+
+        // Russian roulette termination
+        float p = max(max(throughput.r, throughput.g), throughput.b);
+        if (randomFloat() > p) {
+            break;
+        }
+        throughput /= p;
+    }
+    return color;
+}
+
+void main() {
+    // Initialize RNG
+    rngState = uint(gl_FragCoord.x) + uint(gl_FragCoord.y) * uint(resolution.x) + uint(frameCount) *
+ 73856093u;
+
+    // Generate camera ray
+    vec3 forward = normalize(cameraLookAt - cameraPos);
+    vec3 right = normalize(cross(forward, cameraUp));
+    vec3 up = cross(right, forward);
+
+    float aspectRatio = resolution.x / resolution.y;
+    float fovScale = tan(cameraFov * 0.5 * pi / 180.0);
+
+    vec2 uv = (gl_FragCoord.xy / resolution) * 2.0 - 1.0;
+    uv.x *= aspectRatio;
+    uv *= fovScale;
+
+    uv += (vec2(randomFloat(), randomFloat()) - 0.5) / resolution;
+
+    Ray ray;
+    ray.org = cameraPos;
+    ray.dir = normalize(forward + uv.x * right + uv.y * up);
+    ray.minT = 0.001;
+    ray.maxT = 1e10;
+
+    vec3 color = traceRay(ray, maxDepth);
+
+    FragColor = vec4(color, 1.0);
+};
+
+    vec2 uv = (gl_FragCoord.xy / resolution) * 2.0 - 1.0;
+    uv.x *= aspectRatio;
+    uv *= fovScale;
+
+    uv += (vec2(randomFloat(), randomFloat()) - 0.5) / resolution;
+
+    Ray ray;
+    ray.org = cameraPos;
+    ray.dir = normalize(forward + uv.x * right + uv.y * up);
+    ray.minT = 0.001;
+    ray.maxT = 1e10;
+
+    vec3 color = traceRay(ray, maxDepth);
+
+    FragColor = vec4(color, 1.0);
+}

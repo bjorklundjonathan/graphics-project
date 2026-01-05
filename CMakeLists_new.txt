@@ -1,0 +1,143 @@
+cmake_minimum_required (VERSION 3.13)
+
+
+# Workaround for the lab computers.
+#if (WIN32)
+#  set (LUGGCGL_TMP_DIR ${CMAKE_SOURCE_DIR}/../Temp)
+#  if (NOT EXISTS ${LUGGCGL_TMP_DIR})
+#    file (MAKE_DIRECTORY ${LUGGCGL_TMP_DIR})
+#  endif ()
+#  set (ENV{TMP} ${LUGGCGL_TMP_DIR})
+#endif ()
+
+set (FETCHCONTENT_BASE_DIR "${CMAKE_SOURCE_DIR}/dependencies" ...)
+
+
+# Set project attributes.
+project(
+  raytracer
+  VERSION 2021.0
+  DESCRIPTION [[Repository for the first assignment of Computer Graphics course EDAN35 at Lund University, Sweden.]]
+  HOMEPAGE_URL [[https://github.com/LUGGPublic/Lab1-RayTracing]]
+  LANGUAGES CXX C
+)
+
+
+# Set build type.
+set (CMAKE_CONFIGURATION_TYPES [[Debug;Release;RelWithDebInfo]])
+if (NOT CMAKE_BUILD_TYPE)
+  set (
+    CMAKE_BUILD_TYPE
+    [[Release]]
+    CACHE STRING
+    "Choose the type of build, options are: ${CMAKE_CONFIGURATION_TYPES}."
+    FORCE
+  )
+endif (NOT CMAKE_BUILD_TYPE)
+set_property (CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS ${CMAKE_CONFIGURATION_TYPES})
+
+#FROM ASSIGNMENT 2
+# To be able to download and compile the dependencies
+find_package (Git REQUIRED)
+include (FetchContent)
+set (FETCHCONTENT_BASE_DIR "${PROJECT_SOURCE_DIR}/dependencies" CACHE PATH "Base folder where dependencies are processed." FORCE)
+
+if (NOT EXISTS "${FETCHCONTENT_BASE_DIR}")
+  file (MAKE_DIRECTORY "${FETCHCONTENT_BASE_DIR}")
+endif ()
+
+# GLFW is used for inputs and windows handling
+set (LUGGCGL_GLFW_MIN_VERSION 3.2.0)
+set (LUGGCGL_GLFW_DOWNLOAD_VERSION 3.3.2)
+include (CMake/InstallGLFW.cmake)
+find_package (glfw3 ${LUGGCGL_GLFW_MIN_VERSION} REQUIRED)
+
+# GLM is used for matrices, vectors and camera handling
+set (LUGGCGL_GLM_DOWNLOAD_VERSION 0.9.9.5)
+include (CMake/InstallGLM.cmake)
+find_package (glm ${LUGGCGL_GLM_DOWNLOAD_VERSION} EXACT REQUIRED)
+
+# Find OpenMP
+find_package(OpenMP REQUIRED)
+
+# Find OpenGL
+find_package(OpenGL REQUIRED)
+
+# Define a "fake" library to store the C++ configuration
+add_library (raytracer_options INTERFACE)
+target_compile_definitions(
+  raytracer_options
+  INTERFACE
+    $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:NOMINMAX>
+)
+target_compile_options (
+  raytracer_options
+  INTERFACE
+    $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/utf-8;/Zc:__cplusplus>
+)
+target_compile_features (raytracer_options INTERFACE cxx_std_17)
+#END OF FROM ASSIGNMENT 2
+
+# Set up the executable.
+add_executable(raytracer)
+target_sources(
+  raytracer
+  PRIVATE
+    [[main.cpp]]
+    [[stb_image.h]]
+    [[stb_image_write.h]]
+    [[swCamera.cpp]]
+    [[swCamera.h]]
+    [[swCamera.cpp]]
+    [[swCamera.h]]
+    [[swIntersection.cpp]]
+    [[swIntersection.h]]
+    [[swMaterial.h]]
+    [[swPrimitive.h]]
+    [[swRay.h]]
+    [[swScene.cpp]]
+    [[swScene.h]]
+    [[swSphere.cpp]]
+    [[swSphere.h]]
+    [[swTriangle.cpp]]
+    [[swTriangle.h]]
+    [[swVec3.h]]
+)
+
+#FROM ASSIGNMENT 2
+# Link libraries
+target_link_libraries(
+  raytracer
+  PRIVATE
+    raytracer_options
+    OpenMP::OpenMP_CXX
+    glfw
+    OpenGL::GL
+    glm::glm
+)
+
+# Include directories
+target_include_directories(
+  raytracer
+  PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+#target_compile_definitions(
+#  raytracer
+#  PRIVATE
+#    $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:NOMINMAX>
+#)
+#target_compile_features(raytracer PRIVATE cxx_std_11)
+#target_compile_options(
+#  raytracer
+#  PRIVATE
+#    $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/utf-8;/Zc:__cplusplus>
+#)
+
+
+# Find OpenMP and link it to the target
+#find_package(OpenMP REQUIRED)
+#if(OpenMP_CXX_FOUND)
+#  target_link_libraries(raytracer PRIVATE OpenMP::OpenMP_CXX)
+#endif()

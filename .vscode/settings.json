@@ -1,0 +1,10 @@
+{
+    "C_Cpp.default.compilerPath": "C:/msys64/ucrt64/bin/g++.exe",
+    "C_Cpp.intelliSenseEngine": "Tag Parser",
+    "files.watcherExclude": {
+        "**/target": true
+    },
+    "files.associations": {
+        "iostream": "cpp"
+    }
+}
